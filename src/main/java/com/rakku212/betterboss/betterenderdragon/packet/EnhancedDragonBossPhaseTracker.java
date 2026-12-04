@@ -73,9 +73,6 @@ public final class EnhancedDragonBossPhaseTracker {
             byWorld.remove(worldId);
             cachedBossBarHealthByWorld.remove(worldId);
             crystalManager.saveEnhancedDragonBossPhase(worldId, Phase.PHASE1.name(), 0d);
-            if (bossBarPacketListener != null) {
-                bossBarPacketListener.clearEnderDragonBossBarId(worldId);
-            }
             World w = Bukkit.getWorld(worldId);
             if (w != null && w.getEnvironment() == World.Environment.THE_END) {
                 DragonBattle battle = w.getEnderDragonBattle();
@@ -188,15 +185,53 @@ public final class EnhancedDragonBossPhaseTracker {
             return;
         }
         if (hp <= half) {
-            s.phase = Phase.TRANSITION;
-            s.transitionElapsedTicks = 0;
-            crystalManager.saveEnhancedDragonBossPhase(wid, s.phase.name(), s.originalMaxHealth);
-            dragon.setHealth(half);
-            dragon.setInvulnerable(true);
-            crystalManager.applyEnhancedDragonPhaseTransitionEffects(w);
-            if (bossBarPacketListener != null) {
-                bossBarPacketListener.broadcastTransitionBossBarStyleEnter(w);
-            }
+            enterTransition(dragon, w, wid, s);
+        }
+    }
+
+    public boolean forceTransition(EnderDragon dragon) {
+        if (!dragon.isValid() || dragon.isDead()) {
+            return false;
+        }
+        World w = dragon.getWorld();
+        if (w.getEnvironment() != World.Environment.THE_END) {
+            return false;
+        }
+        UUID wid = w.getUID();
+        if (!crystalManager.isEnhancedDragonFightWorld(wid)) {
+            return false;
+        }
+        AttributeInstance attr = dragon.getAttribute(Attribute.MAX_HEALTH);
+        if (attr == null) {
+            return false;
+        }
+        State s = byWorld.computeIfAbsent(wid, k -> new State());
+        if (s.originalMaxHealth <= 0) {
+            s.originalMaxHealth = attr.getValue();
+        }
+        if (s.originalMaxHealth <= 0 || s.phase != Phase.PHASE1) {
+            return false;
+        }
+        enterTransition(dragon, w, wid, s);
+        return true;
+    }
+
+    public void clearBossBarId(UUID worldId) {
+        if (bossBarPacketListener != null) {
+            bossBarPacketListener.clearEnderDragonBossBarId(worldId);
+        }
+    }
+
+    private void enterTransition(EnderDragon dragon, World w, UUID wid, State s) {
+        double half = s.originalMaxHealth * 0.5;
+        s.phase = Phase.TRANSITION;
+        s.transitionElapsedTicks = 0;
+        crystalManager.saveEnhancedDragonBossPhase(wid, s.phase.name(), s.originalMaxHealth);
+        dragon.setHealth(half);
+        dragon.setInvulnerable(true);
+        crystalManager.applyEnhancedDragonPhaseTransitionEffects(w);
+        if (bossBarPacketListener != null) {
+            bossBarPacketListener.broadcastTransitionBossBarStyleEnter(w);
         }
     }
 

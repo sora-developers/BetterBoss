@@ -29,7 +29,7 @@ public final class EnhancedEndCrystalItem {
     public static ItemStack create(JavaPlugin plugin) {
         ItemStack stack = new ItemStack(Material.END_CRYSTAL);
         ItemMeta meta = stack.getItemMeta();
-        meta.displayName(Component.text("強化されたエンドクリスタル", NamedTextColor.LIGHT_PURPLE)
+        meta.displayName(Component.text("Enhanced End Crystal", NamedTextColor.LIGHT_PURPLE)
                 .decoration(TextDecoration.ITALIC, false));
         PersistentDataFlags.setByteFlag(meta, itemTagKey(plugin), true);
         stack.setItemMeta(meta);
@@ -43,7 +43,7 @@ public final class EnhancedEndCrystalItem {
         if (matrix[1] == null || matrix[1].getType() != Material.ENDER_EYE) {
             return false;
         }
-        if (matrix[4] == null || matrix[4].getType() != Material.END_CRYSTAL || isEnhanced(matrix[4], plugin)) {
+        if (matrix[4] == null || matrix[4].getType() != Material.END_CRYSTAL || matrix[4].hasItemMeta()) {
             return false;
         }
         int[] netherStars = {0, 2, 6, 8};

@@ -26,7 +26,7 @@ public final class BetterEnderDragonCrystalListener implements Listener {
         this.crystalManager = crystalManager;
     }
 
-    @EventHandler
+    @EventHandler(ignoreCancelled = true)
     public void onEntitySpawn(EntitySpawnEvent event) {
         if (event.getEntity() instanceof EnderCrystal crystal) {
             crystalManager.onEndCrystalSpawned(crystal);
@@ -41,7 +41,7 @@ public final class BetterEnderDragonCrystalListener implements Listener {
         crystalManager.onPlayerInteractEndCrystalPlacement(event.getPlayer().getUniqueId(), event.getItem());
     }
 
-    @EventHandler
+    @EventHandler(ignoreCancelled = true)
     public void onEntityPlace(EntityPlaceEvent event) {
         if (!(event.getEntity() instanceof EnderCrystal crystal)) {
             return;
@@ -62,7 +62,7 @@ public final class BetterEnderDragonCrystalListener implements Listener {
         crystalManager.scheduleDelayedEndChunkRescan(world, event.getChunk().getX(), event.getChunk().getZ());
     }
 
-    @EventHandler
+    @EventHandler(ignoreCancelled = true)
     public void onCrystalDamage(EntityDamageEvent event) {
         crystalManager.handleCrystalDamage(event);
     }

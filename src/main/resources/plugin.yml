@@ -1,5 +1,5 @@
 name: betterboss
-version: '1.0'
+version: '${version}'
 main: com.rakku212.betterboss.Betterboss
-api-version: '1.21'
+api-version: '1.21.11'
 author: neko developer

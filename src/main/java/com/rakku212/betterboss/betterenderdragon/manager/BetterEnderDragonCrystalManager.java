@@ -21,6 +21,7 @@ import org.bukkit.event.entity.EntityDamageByEntityEvent;
 import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.plugin.java.JavaPlugin;
+import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.potion.PotionEffect;
 import org.bukkit.potion.PotionEffectType;
 
@@ -65,6 +66,7 @@ public final class BetterEnderDragonCrystalManager {
     private final NamespacedKey playerPlacedCrystalKey;
     private final NamespacedKey enhancedRitualCrystalKey;
     private final NamespacedKey heartPillarCrystalKey;
+    private final NamespacedKey heartsRemainingKey;
     private final CrystalHeartDisplayFactory displayFactory = new CrystalHeartDisplayFactory();
     private final EnderDragonRespawnWatcher respawnWatcher;
     private final EnhancedDragonBossPhaseTracker enhancedDragonBossPhaseTracker;
@@ -81,12 +83,14 @@ public final class BetterEnderDragonCrystalManager {
         this.playerPlacedCrystalKey = new NamespacedKey(plugin, "player_placed_end_crystal");
         this.enhancedRitualCrystalKey = new NamespacedKey(plugin, "enhanced_ritual_end_crystal");
         this.heartPillarCrystalKey = new NamespacedKey(plugin, "heart_pillar_end_crystal");
+        this.heartsRemainingKey = new NamespacedKey(plugin, "heart_pillar_hearts_remaining");
         this.respawnWatcher = new EnderDragonRespawnWatcher(
                 this::clearAllCrystalTracking,
                 this::rescanUntrackedEndCrystalsWithFollowUp,
-                this::isPlayerPlaced,
+                this::shouldRemoveOnDragonRespawn,
                 this::onDragonRespawnEntering,
-                this::onDragonRespawnIdle
+                this::onDragonRespawnIdle,
+                this::onDragonRespawnAborted
         );
         this.enhancedDragonBossPhaseTracker = new EnhancedDragonBossPhaseTracker(this);
         enhancedDragonFightWorldStore.loadAllPersistedAsync(
@@ -154,6 +158,13 @@ public final class BetterEnderDragonCrystalManager {
         );
         enhancedPillarHeartsByWorld.put(world.getUID(), all);
         setEnhancedPeriodicRegenActive(world.getUID(), all);
+    }
+
+    private void onDragonRespawnAborted(World world) {
+        UUID wid = world.getUID();
+        pillarRegenSlotsByWorld.remove(wid);
+        enhancedPillarHeartsByWorld.remove(wid);
+        setEnhancedPeriodicRegenActive(wid, false);
     }
 
     private void onDragonRespawnIdle(World world) {
@@ -229,6 +240,7 @@ public final class BetterEnderDragonCrystalManager {
         lastPillarRegenCheckWallMs.remove(wid);
         enhancedPillarHeartsByWorld.remove(wid);
         setEnhancedPeriodicRegenActive(wid, false);
+        enhancedDragonBossPhaseTracker.clearBossBarId(wid);
     }
 
     public void seedEnhancedDragonBossPhaseOriginalMax(EnderDragon dragon, double originalMax) {
@@ -245,6 +257,10 @@ public final class BetterEnderDragonCrystalManager {
 
     public boolean isEnhancedDragonPhase2(UUID worldId) {
         return enhancedDragonBossPhaseTracker.isPhase2(worldId);
+    }
+
+    public boolean forceEnhancedDragonPhaseTransition(EnderDragon dragon) {
+        return enhancedDragonBossPhaseTracker.forceTransition(dragon);
     }
 
     public void onEnhancedEnderDragonHealthChanged(EnderDragon dragon) {
@@ -514,10 +530,7 @@ public final class BetterEnderDragonCrystalManager {
 
         BossHeartStackState state = crystalStates.computeIfAbsent(
                 crystal.getUniqueId(),
-                id -> new BossHeartStackState(
-                        CrystalHeartDisplayFactory.MAX_HEARTS,
-                        displayFactory.spawnHeartDisplay(crystal, CrystalHeartDisplayFactory.MAX_HEARTS)
-                )
+                id -> newHeartState(crystal)
         );
 
         if (state.heartsRemaining == 0) {
@@ -536,6 +549,7 @@ public final class BetterEnderDragonCrystalManager {
         }
 
         state.heartsRemaining--;
+        crystal.getPersistentDataContainer().set(heartsRemainingKey, PersistentDataType.INTEGER, state.heartsRemaining);
         displayFactory.updateHeartDisplayText(state.displayId, state.heartsRemaining);
     }
 
@@ -591,11 +605,31 @@ public final class BetterEnderDragonCrystalManager {
         registerPillarSlotForRegen(crystal.getWorld(), crystal.getLocation());
         crystalStates.computeIfAbsent(
                 crystal.getUniqueId(),
-                id -> new BossHeartStackState(
-                        CrystalHeartDisplayFactory.MAX_HEARTS,
-                        displayFactory.spawnHeartDisplay(crystal, CrystalHeartDisplayFactory.MAX_HEARTS)
-                )
+                id -> newHeartState(crystal)
         );
+    }
+
+    private BossHeartStackState newHeartState(EnderCrystal crystal) {
+        Integer stored = crystal.getPersistentDataContainer().get(heartsRemainingKey, PersistentDataType.INTEGER);
+        int hearts = stored == null
+                ? CrystalHeartDisplayFactory.MAX_HEARTS
+                : Math.max(0, Math.min(CrystalHeartDisplayFactory.MAX_HEARTS, stored));
+        UUID displayId = hearts > 0 ? displayFactory.spawnHeartDisplay(crystal, hearts) : null;
+        return new BossHeartStackState(hearts, displayId);
+    }
+
+    private boolean shouldRemoveOnDragonRespawn(EnderCrystal crystal) {
+        if (isPlayerPlaced(crystal)) {
+            return false;
+        }
+        if (PersistentDataFlags.hasByteFlag(crystal, heartPillarCrystalKey)) {
+            return true;
+        }
+        if (!crystal.isShowingBottom()) {
+            return false;
+        }
+        Location loc = crystal.getLocation();
+        return loc.getBlock().getRelative(org.bukkit.block.BlockFace.DOWN).getType() == Material.BEDROCK;
     }
 
     private boolean shouldUseHeartSystem(EnderCrystal crystal) {
@@ -605,7 +639,7 @@ public final class BetterEnderDragonCrystalManager {
         return PersistentDataFlags.hasByteFlag(crystal, heartPillarCrystalKey);
     }
 
-    private boolean isPlayerPlaced(EnderCrystal crystal) {
+    public boolean isPlayerPlaced(EnderCrystal crystal) {
         return PersistentDataFlags.hasByteFlag(crystal, playerPlacedCrystalKey);
     }
 
@@ -614,6 +648,14 @@ public final class BetterEnderDragonCrystalManager {
             CrystalHeartDisplayFactory.removeDisplayEntity(plugin, state.displayId);
         }
         crystalStates.clear();
+        for (World world : Bukkit.getWorlds()) {
+            if (!isEndWorld(world)) {
+                continue;
+            }
+            for (EnderCrystal crystal : world.getEntitiesByClass(EnderCrystal.class)) {
+                crystal.getPersistentDataContainer().remove(heartsRemainingKey);
+            }
+        }
     }
 
     private void registerPillarSlotForRegen(World world, Location crystalLocation) {

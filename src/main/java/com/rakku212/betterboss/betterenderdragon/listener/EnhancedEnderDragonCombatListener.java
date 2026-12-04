@@ -17,6 +17,7 @@ import org.bukkit.entity.Entity;
 import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Projectile;
 import org.bukkit.event.EventHandler;
+import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
 import org.bukkit.event.entity.EntityDamageEvent;
@@ -26,6 +27,8 @@ import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.potion.PotionEffect;
 import org.bukkit.potion.PotionEffectType;
 import org.bukkit.block.Block;
+import org.bukkit.block.Chest;
+import org.bukkit.loot.LootTables;
 import org.bukkit.boss.DragonBattle;
 
 import com.rakku212.betterboss.betterenderdragon.manager.BetterEnderDragonCrystalManager;
@@ -47,6 +50,7 @@ public final class EnhancedEnderDragonCombatListener implements Listener {
     private static final int ENHANCED_ENDER_DRAGON_HP_MIN = 300;
     private static final int ENHANCED_ENDER_DRAGON_HP_MAX = 450;
     private static final int CENTRAL_BEDROCK_SCAN_HORIZONTAL_RADIUS = 4;
+    private static final int REWARD_CHEST_MAX_SEARCH_UP = 8;
 
     private final JavaPlugin plugin;
     private final BetterEnderDragonCrystalManager crystalManager;
@@ -57,7 +61,7 @@ public final class EnhancedEnderDragonCombatListener implements Listener {
         this.crystalManager = crystalManager;
     }
 
-    @EventHandler
+    @EventHandler(ignoreCancelled = true)
     public void onEnhancedEnderDragonSpawn(EntitySpawnEvent event) {
         if (!(event.getEntity() instanceof EnderDragon dragon)) {
             return;
@@ -72,7 +76,7 @@ public final class EnhancedEnderDragonCombatListener implements Listener {
         Bukkit.getScheduler().runTaskLater(plugin, () -> applyRandomMaxHealthToEnhancedDragon(dragon), 1L);
     }
 
-    @EventHandler
+    @EventHandler(ignoreCancelled = true)
     public void onOutgoingDragonAttackDamage(EntityDamageEvent event) {
         if (!(event.getEntity() instanceof LivingEntity victim)) {
             return;
@@ -101,7 +105,7 @@ public final class EnhancedEnderDragonCombatListener implements Listener {
         double outgoingAttackMultiplier = crystalManager.isEnhancedDragonPhase2(world.getUID())
                 ? ENDER_DRAGON_OUTGOING_ATTACK_MULTIPLIER_PHASE2
                 : ENDER_DRAGON_OUTGOING_ATTACK_MULTIPLIER_PHASE1;
-        event.setCancelled(true);
+        event.setDamage(damage * outgoingAttackMultiplier);
         if (isDragonBreathDamage(event)) {
             victim.addPotionEffect(new PotionEffect(
                     PotionEffectType.POISON,
@@ -112,10 +116,9 @@ public final class EnhancedEnderDragonCombatListener implements Listener {
                     false
             ));
         }
-        victim.damage(damage * outgoingAttackMultiplier);
     }
 
-    @EventHandler
+    @EventHandler(priority = EventPriority.LOW, ignoreCancelled = true)
     public void onDragonDamagePhaseTransitionInvulnerable(EntityDamageEvent event) {
         if (!(event.getEntity() instanceof EnderDragon dragon)) {
             return;
@@ -132,12 +135,9 @@ public final class EnhancedEnderDragonCombatListener implements Listener {
         }
     }
 
-    @EventHandler
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     public void onEnhancedDragonDamageBeforeApply(EntityDamageEvent event) {
         if (!(event.getEntity() instanceof EnderDragon dragon)) {
-            return;
-        }
-        if (event.isCancelled()) {
             return;
         }
         World world = dragon.getWorld();
@@ -168,12 +168,14 @@ public final class EnhancedEnderDragonCombatListener implements Listener {
         if (finalDamage <= 0) {
             return;
         }
-        if (currentHealth - finalDamage <= halfThreshold) {
-            crystalManager.onEnhancedEnderDragonHealthChanged(dragon);
+        if (currentHealth - finalDamage <= halfThreshold
+                && crystalManager.forceEnhancedDragonPhaseTransition(dragon)) {
+            event.setCancelled(true);
+            crystalManager.refreshEnhancedDragonBossBarCache(dragon);
         }
     }
 
-    @EventHandler
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     public void onEnhancedDragonHealthAfterDamage(EntityDamageEvent event) {
         if (!(event.getEntity() instanceof EnderDragon dragon)) {
             return;
@@ -191,7 +193,7 @@ public final class EnhancedEnderDragonCombatListener implements Listener {
         crystalManager.onEnhancedEnderDragonHealthChanged(dragon);
     }
 
-    @EventHandler
+    @EventHandler(ignoreCancelled = true)
     public void onDragonDamage(EntityDamageEvent event) {
         if (!(event.getEntity() instanceof EnderDragon dragon)) {
             return;
@@ -279,10 +281,21 @@ public final class EnhancedEnderDragonCombatListener implements Listener {
                 }
             }
         }
-        Location chestLoc = (topBedrock != null ? topBedrock.getLocation() : portal).add(0, 1, 0);
-        Block chestBlock = chestLoc.getBlock();
-        if (chestBlock.getType() != Material.CHEST) {
+        if (topBedrock == null) {
+            return;
+        }
+        int maxY = world.getMaxHeight() - 1;
+        for (int y = topBedrock.getY() + 1; y <= Math.min(maxY, topBedrock.getY() + REWARD_CHEST_MAX_SEARCH_UP); y++) {
+            Block chestBlock = world.getBlockAt(topBedrock.getX(), y, topBedrock.getZ());
+            if (!chestBlock.getType().isAir()) {
+                continue;
+            }
             chestBlock.setType(Material.CHEST, false);
+            if (chestBlock.getState() instanceof Chest chest) {
+                chest.setLootTable(LootTables.END_CITY_TREASURE.getLootTable(), ThreadLocalRandom.current().nextLong());
+                chest.update(true, false);
+            }
+            return;
         }
     }
 

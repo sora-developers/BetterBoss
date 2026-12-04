@@ -3,6 +3,8 @@ package com.rakku212.betterboss.betterenderdragon.recipe;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
+import org.bukkit.inventory.ItemStack;
+import org.bukkit.inventory.RecipeChoice;
 import org.bukkit.inventory.ShapedRecipe;
 import org.bukkit.plugin.java.JavaPlugin;
 
@@ -20,7 +22,7 @@ public final class EnhancedEndCrystalRecipeRegistrar {
         recipe.setIngredient('A', Material.NETHER_STAR);
         recipe.setIngredient('B', Material.ENDER_EYE);
         recipe.setIngredient('C', Material.DRAGON_BREATH);
-        recipe.setIngredient('D', Material.END_CRYSTAL);
+        recipe.setIngredient('D', new RecipeChoice.ExactChoice(new ItemStack(Material.END_CRYSTAL)));
         Bukkit.addRecipe(recipe);
     }
 }

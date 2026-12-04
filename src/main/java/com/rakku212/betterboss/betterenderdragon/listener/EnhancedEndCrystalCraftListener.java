@@ -23,6 +23,9 @@ public final class EnhancedEndCrystalCraftListener implements Listener {
             return;
         }
         if (!EnhancedEndCrystalItem.matchesCraftMatrix(matrix, plugin)) {
+            if (EnhancedEndCrystalItem.isEnhanced(event.getInventory().getResult(), plugin)) {
+                event.getInventory().setResult(null);
+            }
             return;
         }
         event.getInventory().setResult(EnhancedEndCrystalItem.create(plugin));

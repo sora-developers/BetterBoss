@@ -54,19 +54,26 @@ public final class EnhancedDragonCryingObsidianPillarCoordinator implements List
 
     private final JavaPlugin plugin;
     private final Predicate<UUID> isEnhancedDragonFightWorld;
+    private final Predicate<EnderCrystal> isPlayerPlaced;
     private final Map<UUID, Set<BlockPos>> fakeCryingPositionsByWorld = new ConcurrentHashMap<>();
 
     private EnhancedDragonCryingObsidianPillarCoordinator(
             JavaPlugin plugin,
-            Predicate<UUID> isEnhancedDragonFightWorld
+            Predicate<UUID> isEnhancedDragonFightWorld,
+            Predicate<EnderCrystal> isPlayerPlaced
     ) {
         this.plugin = plugin;
         this.isEnhancedDragonFightWorld = isEnhancedDragonFightWorld;
+        this.isPlayerPlaced = isPlayerPlaced;
     }
 
-    public static void register(JavaPlugin plugin, Predicate<UUID> isEnhancedDragonFightWorld) {
+    public static void register(
+            JavaPlugin plugin,
+            Predicate<UUID> isEnhancedDragonFightWorld,
+            Predicate<EnderCrystal> isPlayerPlaced
+    ) {
         EnhancedDragonCryingObsidianPillarCoordinator coordinator =
-                new EnhancedDragonCryingObsidianPillarCoordinator(plugin, isEnhancedDragonFightWorld);
+                new EnhancedDragonCryingObsidianPillarCoordinator(plugin, isEnhancedDragonFightWorld, isPlayerPlaced);
         plugin.getServer().getPluginManager().registerEvents(coordinator, plugin);
         Bukkit.getScheduler().runTaskTimer(plugin, coordinator::tickCleanup, CLEANUP_PERIOD_TICKS, CLEANUP_PERIOD_TICKS);
     }
@@ -235,7 +242,7 @@ public final class EnhancedDragonCryingObsidianPillarCoordinator implements List
         Location portal = battle.getEndPortalLocation();
         Set<BlockPos> rebuilt = ConcurrentHashMap.newKeySet();
         for (EnderCrystal crystal : world.getEntitiesByClass(EnderCrystal.class)) {
-            if (!crystal.isValid()) {
+            if (!crystal.isValid() || isPlayerPlaced.test(crystal)) {
                 continue;
             }
             if (portal != null && EnhancedDragonRitualEvaluator.isInRitualZone(crystal, portal)) {
@@ -267,7 +274,7 @@ public final class EnhancedDragonCryingObsidianPillarCoordinator implements List
             {1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}
     };
 
-    @EventHandler
+    @EventHandler(ignoreCancelled = true)
     public void onBlockPlaceNearFakeCrying(BlockPlaceEvent event) {
         Block placed = event.getBlockPlaced();
         World world = placed.getWorld();
@@ -391,7 +398,7 @@ public final class EnhancedDragonCryingObsidianPillarCoordinator implements List
         );
     }
 
-    @EventHandler
+    @EventHandler(ignoreCancelled = true)
     public void onEntitySpawn(EntitySpawnEvent event) {
         if (!(event.getEntity() instanceof EnderCrystal crystal)) {
             return;
@@ -421,7 +428,7 @@ public final class EnhancedDragonCryingObsidianPillarCoordinator implements List
             EnderCrystal crystal,
             DragonBattle battle
     ) {
-        if (!crystal.isValid()) {
+        if (!crystal.isValid() || isPlayerPlaced.test(crystal)) {
             return;
         }
         if (!isEnhancedDragonFightWorld.test(worldId)) {

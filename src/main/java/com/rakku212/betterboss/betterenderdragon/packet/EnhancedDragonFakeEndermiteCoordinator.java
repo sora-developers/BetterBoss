@@ -7,6 +7,12 @@ import org.bukkit.Sound;
 import org.bukkit.SoundCategory;
 import org.bukkit.World;
 import org.bukkit.attribute.Attribute;
+import org.bukkit.attribute.AttributeInstance;
+import org.bukkit.damage.DamageSource;
+import org.bukkit.damage.DamageType;
+import org.bukkit.event.HandlerList;
+import org.bukkit.scheduler.BukkitTask;
+import org.bukkit.util.RayTraceResult;
 import org.bukkit.boss.DragonBattle;
 import org.bukkit.entity.EnderDragon;
 import org.bukkit.entity.Player;
@@ -48,7 +54,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.Set;
 
 public final class EnhancedDragonFakeEndermiteCoordinator implements Listener {
 
@@ -74,11 +80,18 @@ public final class EnhancedDragonFakeEndermiteCoordinator implements Listener {
     private static final byte ENTITY_STATUS_DEATH = 3;
     private static final long AMBIENT_MIN_INTERVAL_TICKS = 30L;
     private static final long AMBIENT_MAX_INTERVAL_TICKS = 90L;
+    private static final double PLAYER_ATTACK_REACH_SQ = 4.5 * 4.5;
+    private static final double MITE_HITBOX_HALF_HEIGHT = 0.15;
+    private static final double MITE_EYE_HEIGHT = 0.13;
+    private static final int MAX_STEP_SEARCH = 2;
 
     private final JavaPlugin plugin;
     private final BetterEnderDragonCrystalManager crystalManager;
     private final Map<UUID, WorldState> statesByWorld = new ConcurrentHashMap<>();
-    private final AtomicInteger entityIdSequence = new AtomicInteger(2_000_000);
+    private final Set<Integer> fakeEntityIds = ConcurrentHashMap.newKeySet();
+    private final Map<UUID, Long> nextPlayerHitTick = new ConcurrentHashMap<>();
+    private volatile boolean active;
+    private BukkitTask tickTask;
 
     private static final class FakeEndermite {
         final int entityId;
@@ -110,19 +123,35 @@ public final class EnhancedDragonFakeEndermiteCoordinator implements Listener {
         final Map<Integer, FakeEndermite> mitesByEntityId = new ConcurrentHashMap<>();
     }
 
-    private EnhancedDragonFakeEndermiteCoordinator(JavaPlugin plugin, BetterEnderDragonCrystalManager crystalManager) {
+    public EnhancedDragonFakeEndermiteCoordinator(JavaPlugin plugin, BetterEnderDragonCrystalManager crystalManager) {
         this.plugin = plugin;
         this.crystalManager = crystalManager;
     }
 
-    public static void register(JavaPlugin plugin, BetterEnderDragonCrystalManager crystalManager) {
-        EnhancedDragonFakeEndermiteCoordinator coordinator =
-                new EnhancedDragonFakeEndermiteCoordinator(plugin, crystalManager);
-        plugin.getServer().getPluginManager().registerEvents(coordinator, plugin);
+    public void register() {
+        active = true;
+        plugin.getServer().getPluginManager().registerEvents(this, plugin);
         for (Player p : Bukkit.getOnlinePlayers()) {
-            coordinator.injectInteractChannel(p);
+            injectInteractChannel(p);
         }
-        Bukkit.getScheduler().runTaskTimer(plugin, coordinator::tick, 1L, 1L);
+        tickTask = Bukkit.getScheduler().runTaskTimer(plugin, this::tick, 1L, 1L);
+    }
+
+    public void unregister() {
+        active = false;
+        HandlerList.unregisterAll(this);
+        if (tickTask != null) {
+            tickTask.cancel();
+            tickTask = null;
+        }
+        for (Player p : Bukkit.getOnlinePlayers()) {
+            PlayerChannelHooks.remove(p, INTERACT_CHANNEL);
+        }
+        for (World world : Bukkit.getWorlds()) {
+            clearWorld(world);
+        }
+        fakeEntityIds.clear();
+        nextPlayerHitTick.clear();
     }
 
     private void injectInteractChannel(Player player) {
@@ -132,11 +161,14 @@ public final class EnhancedDragonFakeEndermiteCoordinator implements Listener {
         PlayerChannelHooks.addBeforePacketHandler(player, INTERACT_CHANNEL, new ChannelDuplexHandler() {
             @Override
             public void channelRead(ChannelHandlerContext ctx, Object msg) throws Exception {
-                if (msg instanceof ServerboundInteractPacket packet) {
-                    OptionalInt attacked = extractAttackEntityId(packet);
-                    if (attacked.isPresent()) {
-                        int attackedEntityId = attacked.getAsInt();
-                        Bukkit.getScheduler().runTask(plugin, () -> handlePlayerAttack(player, attackedEntityId));
+                if (active && msg instanceof ServerboundInteractPacket packet && fakeEntityIds.contains(packet.getEntityId())) {
+                    try {
+                        OptionalInt attacked = extractAttackEntityId(packet);
+                        if (attacked.isPresent() && plugin.isEnabled()) {
+                            int attackedEntityId = attacked.getAsInt();
+                            Bukkit.getScheduler().runTask(plugin, () -> handlePlayerAttack(player, attackedEntityId));
+                        }
+                    } catch (Throwable ignored) {
                     }
                 }
                 ctx.fireChannelRead(msg);
@@ -189,6 +221,7 @@ public final class EnhancedDragonFakeEndermiteCoordinator implements Listener {
     public void onPlayerQuit(PlayerQuitEvent event) {
         PlayerChannelHooks.remove(event.getPlayer(), INTERACT_CHANNEL);
         UUID playerId = event.getPlayer().getUniqueId();
+        nextPlayerHitTick.remove(playerId);
         for (WorldState state : statesByWorld.values()) {
             for (FakeEndermite mite : state.mitesByEntityId.values()) {
                 if (playerId.equals(mite.targetPlayerId)) {
@@ -282,9 +315,13 @@ public final class EnhancedDragonFakeEndermiteCoordinator implements Listener {
             sendTeleport(world, mite);
             tickAmbientSound(world, mite, nowTick);
             if (nowTick >= mite.nextAttackTick
-                    && target.getLocation().toVector().distanceSquared(mite.position) <= ATTACK_RANGE_SQ) {
+                    && target.getLocation().toVector().distanceSquared(mite.position) <= ATTACK_RANGE_SQ
+                    && hasClearPath(world, mite.position, target)) {
                 mite.nextAttackTick = nowTick + ATTACK_COOLDOWN_TICKS;
-                target.damage(ATTACK_DAMAGE);
+                org.bukkit.Location miteLocation = mite.position.toLocation(world);
+                target.damage(ATTACK_DAMAGE, DamageSource.builder(DamageType.MOB_ATTACK)
+                        .withDamageLocation(miteLocation)
+                        .build());
                 Vector knock = target.getLocation().toVector().subtract(mite.position);
                 knock.setY(0);
                 if (knock.lengthSquared() > 0.0001) {
@@ -347,7 +384,7 @@ public final class EnhancedDragonFakeEndermiteCoordinator implements Listener {
     }
 
     private FakeEndermite spawnMite(World world, Player target, Vector pos, long nowTick) {
-        int entityId = entityIdSequence.incrementAndGet();
+        int entityId = net.minecraft.world.entity.Entity.nextEntityId();
         UUID uuid = UUID.randomUUID();
         ClientboundAddEntityPacket spawnPacket = createSpawnPacket(entityId, uuid, pos, 0f);
         for (Player viewer : world.getPlayers()) {
@@ -398,6 +435,7 @@ public final class EnhancedDragonFakeEndermiteCoordinator implements Listener {
         if (removed == null) {
             return;
         }
+        fakeEntityIds.remove(entityId);
         ClientboundRemoveEntitiesPacket destroy = new ClientboundRemoveEntitiesPacket(entityId);
         for (Player viewer : world.getPlayers()) {
             CraftPlayerPackets.send(viewer, destroy);
@@ -405,7 +443,10 @@ public final class EnhancedDragonFakeEndermiteCoordinator implements Listener {
     }
 
     private void handlePlayerAttack(Player player, int attackedEntityId) {
-        if (!player.isOnline() || player.getWorld().getEnvironment() != World.Environment.THE_END) {
+        if (!player.isOnline() || !player.isValid() || player.getWorld().getEnvironment() != World.Environment.THE_END) {
+            return;
+        }
+        if (player.getGameMode() == GameMode.SPECTATOR) {
             return;
         }
         World world = player.getWorld();
@@ -421,6 +462,22 @@ public final class EnhancedDragonFakeEndermiteCoordinator implements Listener {
             removeMite(world, state, attackedEntityId);
             return;
         }
+        if (mite.health <= 0) {
+            return;
+        }
+        Vector miteCenter = mite.position.clone().add(new Vector(0, MITE_HITBOX_HALF_HEIGHT, 0));
+        if (player.getEyeLocation().toVector().distanceSquared(miteCenter) > PLAYER_ATTACK_REACH_SQ) {
+            return;
+        }
+        if (!hasClearPath(world, mite.position, player)) {
+            return;
+        }
+        long nowTick = Bukkit.getCurrentTick();
+        long allowedAt = nextPlayerHitTick.getOrDefault(player.getUniqueId(), 0L);
+        if (nowTick < allowedAt) {
+            return;
+        }
+        nextPlayerHitTick.put(player.getUniqueId(), nowTick + attackIntervalTicks(player));
         playEntitySound(world, mite.position, Sound.ENTITY_ENDERMITE_HURT, 0.9f, randomPitch(0.9f, 1.1f));
         double damage = computePlayerDamage(player);
         mite.health -= damage;
@@ -431,6 +488,36 @@ public final class EnhancedDragonFakeEndermiteCoordinator implements Listener {
         } else {
             broadcastEntityStatus(world, attackedEntityId, ENTITY_STATUS_HURT);
         }
+    }
+
+    private static long attackIntervalTicks(Player player) {
+        if (player.getGameMode() == GameMode.CREATIVE) {
+            return 1L;
+        }
+        AttributeInstance speed = player.getAttribute(Attribute.ATTACK_SPEED);
+        double perSecond = speed != null ? speed.getValue() : 4.0;
+        if (!(perSecond > 0)) {
+            return 20L;
+        }
+        return Math.max(1L, Math.round(20.0 / perSecond));
+    }
+
+    private static boolean hasClearPath(World world, Vector mitePosition, Player player) {
+        org.bukkit.Location eye = player.getEyeLocation();
+        Vector from = mitePosition.clone().add(new Vector(0, MITE_EYE_HEIGHT, 0));
+        Vector direction = eye.toVector().subtract(from);
+        double distance = direction.length();
+        if (distance < 0.01) {
+            return true;
+        }
+        RayTraceResult hit = world.rayTraceBlocks(
+                from.toLocation(world),
+                direction.normalize(),
+                distance,
+                org.bukkit.FluidCollisionMode.NEVER,
+                true
+        );
+        return hit == null || hit.getHitBlock() == null;
     }
 
     private static double computePlayerDamage(Player player) {
@@ -483,6 +570,9 @@ public final class EnhancedDragonFakeEndermiteCoordinator implements Listener {
             return;
         }
         int[] ids = removed.mitesByEntityId.keySet().stream().mapToInt(Integer::intValue).toArray();
+        for (int id : ids) {
+            fakeEntityIds.remove(id);
+        }
         ClientboundRemoveEntitiesPacket destroy = new ClientboundRemoveEntitiesPacket(ids);
         for (Player p : world.getPlayers()) {
             CraftPlayerPackets.send(p, destroy);
@@ -501,9 +591,10 @@ public final class EnhancedDragonFakeEndermiteCoordinator implements Listener {
         Vector move = delta.normalize().multiply(step);
         Vector next = mite.position.clone().add(move);
         Vector grounded = resolveWalkableGroundNear(world, next, mite.position.getY());
-        if (grounded != null) {
-            next.setY(grounded.getY());
+        if (grounded == null) {
+            return;
         }
+        next.setY(grounded.getY());
         mite.position = next;
         mite.yaw = yawFromDirection(move);
     }
@@ -544,14 +635,25 @@ public final class EnhancedDragonFakeEndermiteCoordinator implements Listener {
     }
 
     private Vector resolveWalkableGroundNear(World world, Vector next, double currentY) {
-        Vector snap = resolveWalkableGround(world, next.getX(), next.getZ());
-        if (snap == null) {
+        int blockX = (int) Math.floor(next.getX());
+        int blockZ = (int) Math.floor(next.getZ());
+        if (!world.isChunkLoaded(blockX >> 4, blockZ >> 4)) {
             return null;
         }
-        if (Math.abs(snap.getY() - currentY) > 1.25) {
-            return null;
+        int baseY = (int) Math.floor(currentY);
+        int minY = world.getMinHeight() + 1;
+        int maxY = world.getMaxHeight() - 2;
+        for (int dy = 0; dy <= MAX_STEP_SEARCH; dy++) {
+            int down = baseY - dy;
+            if (down >= minY && down <= maxY && isWalkableAt(world, blockX, down, blockZ)) {
+                return new Vector(next.getX(), down + HEIGHT_EPSILON, next.getZ());
+            }
+            int up = baseY + dy;
+            if (dy > 0 && dy <= 1 && up >= minY && up <= maxY && isWalkableAt(world, blockX, up, blockZ)) {
+                return new Vector(next.getX(), up + HEIGHT_EPSILON, next.getZ());
+            }
         }
-        return snap;
+        return null;
     }
 
     private static boolean isWalkableAt(World world, int x, int y, int z) {
@@ -652,6 +754,7 @@ public final class EnhancedDragonFakeEndermiteCoordinator implements Listener {
                 continue;
             }
             state.mitesByEntityId.put(mite.entityId, mite);
+            fakeEntityIds.add(mite.entityId);
             spawned++;
         }
         return spawned;

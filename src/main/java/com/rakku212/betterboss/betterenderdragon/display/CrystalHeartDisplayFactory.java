@@ -106,6 +106,13 @@ public final class CrystalHeartDisplayFactory {
         if (displayId == null) {
             return;
         }
+        if (!plugin.isEnabled()) {
+            Entity entity = Bukkit.getEntity(displayId);
+            if (entity != null) {
+                entity.remove();
+            }
+            return;
+        }
         Bukkit.getScheduler().runTask(plugin, () -> {
             Entity entity = Bukkit.getEntity(displayId);
             if (entity != null) {

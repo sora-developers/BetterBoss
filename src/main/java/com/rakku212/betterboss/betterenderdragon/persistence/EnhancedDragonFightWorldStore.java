@@ -18,7 +18,7 @@ public final class EnhancedDragonFightWorldStore {
 
     public EnhancedDragonFightWorldStore(Plugin plugin) {
         if (!plugin.getDataFolder().isDirectory() && !plugin.getDataFolder().mkdirs()) {
-            plugin.getLogger().warning("プラグインデータフォルダの作成に失敗しました: " + plugin.getDataFolder().getAbsolutePath());
+            plugin.getLogger().warning("Failed to create plugin data folder: " + plugin.getDataFolder().getAbsolutePath());
         }
         this.fightJson = new JsonBossPhasePersistence(plugin, JsonBossPhasePersistence.defaultJsonPath(plugin));
     }

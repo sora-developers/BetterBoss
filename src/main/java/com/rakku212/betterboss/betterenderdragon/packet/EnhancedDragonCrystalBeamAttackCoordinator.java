@@ -46,6 +46,7 @@ public final class EnhancedDragonCrystalBeamAttackCoordinator {
 
     private void tick() {
         long nowTick = Bukkit.getCurrentTick();
+        lastAttackTickByCrystal.keySet().removeIf(id -> !(Bukkit.getEntity(id) instanceof EnderCrystal c) || !c.isValid());
         for (World world : Bukkit.getWorlds()) {
             boolean active = world.getEnvironment() == World.Environment.THE_END
                     && crystalManager.isEnhancedDragonFightWorld(world.getUID());
@@ -110,6 +111,9 @@ public final class EnhancedDragonCrystalBeamAttackCoordinator {
                 continue;
             }
             if (nowTick - lastAttackTickByCrystal.getOrDefault(crystal.getUniqueId(), 0L) < ATTACK_COOLDOWN_TICKS) {
+                continue;
+            }
+            if (!target.hasLineOfSight(crystal)) {
                 continue;
             }
             lastAttackTickByCrystal.put(crystal.getUniqueId(), nowTick);

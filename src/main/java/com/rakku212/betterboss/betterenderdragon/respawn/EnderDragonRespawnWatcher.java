@@ -21,23 +21,26 @@ public final class EnderDragonRespawnWatcher {
 
     private final Runnable clearAllCrystalTracking;
     private final Runnable rescanEndCrystalTracking;
-    private final Predicate<EnderCrystal> isPlayerPlaced;
+    private final Predicate<EnderCrystal> shouldRemoveOnRespawn;
     private final BiConsumer<World, DragonBattle> onDragonRespawnEntering;
     private final Consumer<World> onDragonRespawnIdle;
+    private final Consumer<World> onDragonRespawnAborted;
     private final Map<UUID, DragonBattle.RespawnPhase> lastRespawnPhaseByWorld = new ConcurrentHashMap<>();
 
     public EnderDragonRespawnWatcher(
             Runnable clearAllCrystalTracking,
             Runnable rescanEndCrystalTracking,
-            Predicate<EnderCrystal> isPlayerPlaced,
+            Predicate<EnderCrystal> shouldRemoveOnRespawn,
             BiConsumer<World, DragonBattle> onDragonRespawnEntering,
-            Consumer<World> onDragonRespawnIdle
+            Consumer<World> onDragonRespawnIdle,
+            Consumer<World> onDragonRespawnAborted
     ) {
         this.clearAllCrystalTracking = clearAllCrystalTracking;
         this.rescanEndCrystalTracking = rescanEndCrystalTracking;
-        this.isPlayerPlaced = isPlayerPlaced;
+        this.shouldRemoveOnRespawn = shouldRemoveOnRespawn;
         this.onDragonRespawnEntering = onDragonRespawnEntering;
         this.onDragonRespawnIdle = onDragonRespawnIdle;
+        this.onDragonRespawnAborted = onDragonRespawnAborted;
     }
 
     public void tick() {
@@ -60,6 +63,7 @@ public final class EnderDragonRespawnWatcher {
             } else if (last != DragonBattle.RespawnPhase.NONE && current == DragonBattle.RespawnPhase.NONE) {
                 if (isAbortBeforeSummonDragon(last)) {
                     prepareEndForDragonRespawn(world, battle);
+                    onDragonRespawnAborted.accept(world);
                 } else {
                     clearAllCrystalTracking.run();
                     battle.resetCrystals();
@@ -90,7 +94,7 @@ public final class EnderDragonRespawnWatcher {
             if (!(entity instanceof EnderCrystal crystal)) {
                 continue;
             }
-            if (isPlayerPlaced.test(crystal) || isNearEndPortalRitual(crystal, portal, hrSq, vHalf)) {
+            if (!shouldRemoveOnRespawn.test(crystal) || isNearEndPortalRitual(crystal, portal, hrSq, vHalf)) {
                 continue;
             }
             crystal.remove();
